@@ -1,0 +1,149 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Messages Attachment Browser</title>
+    <style>
+        * { box-sizing: border-box; }
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
+            margin: 0;
+            padding: 20px;
+            background: #f5f5f7;
+            color: #1d1d1f;
+        }
+        .header {
+            max-width: 1200px;
+            margin: 0 auto 20px;
+        }
+        h1 {
+            margin: 0 0 10px;
+            font-size: 28px;
+            font-weight: 600;
+        }
+        .stats {
+            color: #86868b;
+            font-size: 14px;
+        }
+        .info-box {
+            max-width: 1200px;
+            margin: 0 auto 20px;
+            background: #fff3cd;
+            border: 1px solid #ffc107;
+            border-radius: 8px;
+            padding: 15px;
+            font-size: 14px;
+        }
+        .info-box strong { color: #856404; }
+        .conversations {
+            max-width: 1200px;
+            margin: 0 auto;
+        }
+        .conversation {
+            background: white;
+            border-radius: 12px;
+            padding: 16px 20px;
+            margin-bottom: 8px;
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            text-decoration: none;
+            color: inherit;
+            transition: transform 0.1s, box-shadow 0.1s;
+            box-shadow: 0 1px 3px rgba(0,0,0,0.1);
+        }
+        .conversation:hover {
+            transform: translateY(-1px);
+            box-shadow: 0 4px 12px rgba(0,0,0,0.15);
+        }
+        .conv-info {
+            flex: 1;
+            min-width: 0;
+        }
+        .conv-name {
+            font-weight: 600;
+            font-size: 16px;
+            margin-bottom: 4px;
+            white-space: nowrap;
+            overflow: hidden;
+            text-overflow: ellipsis;
+        }
+        .conv-meta {
+            font-size: 13px;
+            color: #86868b;
+        }
+        .conv-stats {
+            display: flex;
+            gap: 20px;
+            align-items: center;
+        }
+        .stat {
+            text-align: right;
+        }
+        .stat-value {
+            font-weight: 600;
+            font-size: 16px;
+        }
+        .stat-label {
+            font-size: 11px;
+            color: #86868b;
+            text-transform: uppercase;
+        }
+        .size-large { color: #ff3b30; }
+        .size-medium { color: #ff9500; }
+        .size-small { color: #34c759; }
+        .arrow {
+            color: #86868b;
+            margin-left: 15px;
+            font-size: 20px;
+        }
+    </style>
+</head>
+<body>
+    <div class="header">
+        <h1>Messages Attachment Browser</h1>
+        <div class="stats">
+            {{ total_conversations }} conversations with attachments | {{ total_size }} total
+        </div>
+    </div>
+
+    <div class="info-box">
+        <strong>How to use:</strong> Click a conversation to browse its attachments.
+        You can preview photos/videos, filter by type or year, and export items you want to keep.<br>
+        <strong>Colors:</strong>
+        <span style="background:#e8f5e9;padding:2px 6px;border-radius:4px;">Green = Already in Photos</span>
+        <span style="background:#fff8e1;padding:2px 6px;border-radius:4px;">Yellow = NOT in Photos (backup these!)</span>
+    </div>
+
+    <div class="conversations">
+        {% for conv in conversations %}
+        <a href="/conversation/{{ conv.id }}" class="conversation">
+            <div class="conv-info">
+                <div class="conv-name">{{ conv.name }}</div>
+                <div class="conv-meta">
+                    Last message: {{ conv.last_message }} | {{ conv.messages|default(0) }} messages
+                </div>
+            </div>
+            <div class="conv-stats">
+                <div class="stat">
+                    <div class="stat-value">{{ conv.photos|default(0) }}</div>
+                    <div class="stat-label">Photos</div>
+                </div>
+                <div class="stat">
+                    <div class="stat-value">{{ conv.videos|default(0) }}</div>
+                    <div class="stat-label">Videos</div>
+                </div>
+                <div class="stat">
+                    <div class="stat-value {% if conv.size > 5000000000 %}size-large{% elif conv.size > 1000000000 %}size-medium{% else %}size-small{% endif %}">
+                        {{ conv.size_formatted }}
+                    </div>
+                    <div class="stat-label">Size</div>
+                </div>
+            </div>
+            <div class="arrow">&rsaquo;</div>
+        </a>
+        {% endfor %}
+    </div>
+</body>
+</html>
