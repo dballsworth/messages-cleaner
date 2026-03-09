@@ -99,6 +99,20 @@ def load_photos_library_cache():
     print("Loading Photos library index (this may take 30-60 seconds)...")
 
     try:
+        # Check if Photos is currently running
+        check_running = subprocess.run(
+            ['osascript', '-e',
+             'tell application "System Events" to return (name of every process) contains "Photos"'],
+            capture_output=True, text=True, timeout=10
+        )
+        photos_running = check_running.stdout.strip().lower() == 'true'
+
+        if not photos_running:
+            print("WARNING: Photos app is not running. Launching it now (may take a few seconds)...")
+            subprocess.run(['open', '-a', 'Photos'], timeout=10)
+            import time
+            time.sleep(5)  # Give Photos time to open before querying
+
         # Get ALL filenames in one call (much faster than iterating)
         result = subprocess.run(
             ['osascript', '-e', 'tell application "Photos" to return filename of every media item'],
@@ -120,10 +134,12 @@ def load_photos_library_cache():
                     stem = Path(name).stem.lower()
                     photos_library_cache.add(stem)
 
-            print(f"Indexed {len(names)} items from Photos library")
+            print(f"Indexed {len(names)} items from Photos library ({len(photos_library_cache)} unique entries in cache)")
+            print(f"Sample entries: {list(photos_library_cache)[:5]}")
         else:
             photos_library_cache = set()
-            print("Could not load Photos library (empty or error)")
+            stderr = result.stderr.strip() if result.stderr else ''
+            print(f"Could not load Photos library (empty or error). returncode={result.returncode} stderr={stderr}")
 
     except subprocess.TimeoutExpired:
         print("Photos library indexing timed out - skipping")
@@ -262,10 +278,45 @@ def get_video_thumbnail_base64(source_path, max_size=150):
 @app.route('/photos_cache_status')
 def photos_cache_status():
     """API endpoint to check Photos library cache loading status."""
-    if photos_library_cache is None:
+    if photos_cache_loading:
+        return jsonify({'status': 'loading', 'count': 0})
+    elif photos_library_cache is None:
         return jsonify({'status': 'loading', 'count': 0})
     else:
         return jsonify({'status': 'ready', 'count': len(photos_library_cache)})
+
+
+@app.route('/debug_photos')
+def debug_photos():
+    """Debug endpoint to inspect Photos library cache state."""
+    if photos_cache_loading:
+        status = 'loading'
+        sample = []
+        count = 0
+    elif photos_library_cache is None:
+        status = 'not_started'
+        sample = []
+        count = 0
+    else:
+        status = 'ready'
+        count = len(photos_library_cache)
+        all_entries = list(photos_library_cache)
+        sample = all_entries[:20]
+
+    html = f"""
+    <html><head><title>Photos Cache Debug</title>
+    <style>body{{font-family:monospace;padding:20px;}} pre{{background:#f5f5f5;padding:10px;border-radius:4px;}}</style>
+    </head><body>
+    <h2>Photos Cache Debug</h2>
+    <p><b>Status:</b> {status}</p>
+    <p><b>Total entries in cache:</b> {count} (each photo stored twice: full name + stem)</p>
+    <p><b>Estimated unique photos:</b> {count // 2 if count > 0 else 0}</p>
+    <h3>Sample entries (first 20):</h3>
+    <pre>{chr(10).join(sample) if sample else '(none)'}</pre>
+    <p><a href="/">Back to home</a></p>
+    </body></html>
+    """
+    return html
 
 
 @app.route('/')
@@ -472,6 +523,14 @@ def conversation(chat_id):
         total = len(attachments)
         attachments = attachments[offset:offset + per_page]
 
+    # Compute per-page Photos status counts
+    photos_page_stats = {
+        'in_photos': sum(1 for a in attachments if a['in_photos'] is True),
+        'not_in_photos': sum(1 for a in attachments if a['in_photos'] is False),
+        'loading': sum(1 for a in attachments if a['in_photos'] is None),
+        'cache_ready': photos_library_cache is not None,
+    }
+
     # Get available years for filtering (use message date, more reliable)
     years_query = f"""
     SELECT DISTINCT strftime('%Y', datetime(m.date/1000000000 + {APPLE_EPOCH}, 'unixepoch')) as year
@@ -522,6 +581,7 @@ def conversation(chat_id):
                          dedup=dedup,
                          year=year,
                          years=years,
+                         photos_page_stats=photos_page_stats,
                          stats={
                              'total': stats[0] or 0,
                              'photos': stats[1] or 0,
@@ -651,10 +711,12 @@ def export_attachments():
 
 @app.route('/export-conversation/<int:chat_id>', methods=['POST'])
 def export_conversation(chat_id):
-    """Export all attachments from a conversation."""
+    """Export all attachments from a conversation, honoring all active filters."""
     data = request.get_json() or {}
     filter_type = data.get('type', 'all')
     year = data.get('year', None)
+    min_size = data.get('min_size', 0) or 0
+    photos_filter = data.get('photos', '')
 
     conn = get_db()
 
@@ -662,7 +724,7 @@ def export_conversation(chat_id):
     conv_row = conn.execute("SELECT display_name, chat_identifier FROM chat WHERE ROWID = ?", (chat_id,)).fetchone()
     conv_name = (conv_row[0] or conv_row[1] or 'unknown').replace('/', '_').replace(':', '_')[:50]
 
-    # Build query
+    # Build query with same filters as conversation view
     type_filter = ""
     if filter_type == 'photo':
         type_filter = "AND a.mime_type LIKE 'image%'"
@@ -673,20 +735,33 @@ def export_conversation(chat_id):
     if year:
         year_filter = f"AND strftime('%Y', datetime(m.date/1000000000 + {APPLE_EPOCH}, 'unixepoch')) = '{year}'"
 
+    size_filter = ""
+    if min_size > 0:
+        size_filter = f"AND a.total_bytes >= {int(min_size)}"
+
     query = f"""
-    SELECT DISTINCT a.ROWID
+    SELECT DISTINCT a.ROWID, a.transfer_name
     FROM attachment a
     JOIN message_attachment_join maj ON a.ROWID = maj.attachment_id
     JOIN message m ON maj.message_id = m.ROWID
     JOIN chat_message_join cmj ON m.ROWID = cmj.message_id
     WHERE cmj.chat_id = ?
     AND a.filename IS NOT NULL
+    AND a.hide_attachment = 0
+    AND a.is_sticker = 0
     {type_filter}
     {year_filter}
+    {size_filter}
     """
 
-    ids = [r[0] for r in conn.execute(query, (chat_id,)).fetchall()]
+    rows = conn.execute(query, (chat_id,)).fetchall()
     conn.close()
+
+    # Apply Photos filter in Python (requires cache)
+    if photos_filter == 'not_in' and photos_library_cache is not None:
+        ids = [r[0] for r in rows if not check_photos_library_match(r[1], None)[0]]
+    else:
+        ids = [r[0] for r in rows]
 
     if not ids:
         return jsonify({'error': 'No attachments to export'}), 400

@@ -327,6 +327,12 @@
             <span>{{ stats.photos }} photos</span>
             <span>{{ stats.videos }} videos</span>
             <span>{{ stats.size }}</span>
+            {% if photos_page_stats.cache_ready %}
+                {% if photos_page_stats.in_photos > 0 %}<span style="color:#34c759;">&#10003; {{ photos_page_stats.in_photos }} in Photos</span>{% endif %}
+                {% if photos_page_stats.not_in_photos > 0 %}<span style="color:#ff9500;">&#10007; {{ photos_page_stats.not_in_photos }} not in Photos</span>{% endif %}
+            {% else %}
+                <span style="color:#86868b;" id="photos-stats-loading">&#8987; Photos index loading...</span>
+            {% endif %}
         </div>
 
         <div class="filters">
@@ -362,6 +368,7 @@
 
             <div class="actions">
                 <button class="btn btn-secondary" onclick="toggleSelectMode()">Select Items</button>
+                <button class="btn btn-secondary" id="selectNotInPhotosBtn" onclick="selectAllNotInPhotos()" style="display:none;">Select Not in Photos</button>
                 <button class="btn btn-primary" id="exportSelectedBtn" onclick="exportSelected()" style="display:none;">Export Selected (0)</button>
                 <button class="btn btn-primary" onclick="exportAll()">Export All</button>
             </div>
@@ -452,7 +459,7 @@
             checkPhotosCacheStatus();
         });
 
-        // Check if Photos library cache is still loading; show banner and auto-reload when ready
+        // Check if Photos library cache is still loading; auto-reload with countdown when ready
         function checkPhotosCacheStatus() {
             // If any item already has a photos badge, cache was ready at render time
             if (document.querySelector('.photos-badge')) return;
@@ -466,10 +473,21 @@
                     .then(data => {
                         if (data.status === 'ready') {
                             clearInterval(poll);
-                            banner.innerHTML = '&#x2705; Photos library indexed (' + data.count + ' items). <a href="javascript:location.reload()">Reload to show badges</a>';
                             banner.style.background = '#d4edda';
                             banner.style.color = '#155724';
                             banner.style.borderColor = '#c3e6cb';
+                            banner.innerHTML = 'Photos library indexed (' + data.count + ' entries). Reloading in <span id="reload-countdown">3</span>s... <a href="javascript:location.reload()" style="color:#155724;">Reload now</a>';
+
+                            let secs = 3;
+                            const timer = setInterval(() => {
+                                secs--;
+                                const el = document.getElementById('reload-countdown');
+                                if (el) el.textContent = secs;
+                                if (secs <= 0) {
+                                    clearInterval(timer);
+                                    location.reload();
+                                }
+                            }, 1000);
                         }
                     })
                     .catch(() => {});
@@ -553,12 +571,22 @@
             selectMode = !selectMode;
             document.getElementById('grid').classList.toggle('select-mode', selectMode);
             document.getElementById('exportSelectedBtn').style.display = selectMode ? 'inline-block' : 'none';
+            document.getElementById('selectNotInPhotosBtn').style.display = selectMode ? 'inline-block' : 'none';
 
             if (!selectMode) {
                 selectedIds.clear();
                 document.querySelectorAll('.item.selected').forEach(el => el.classList.remove('selected'));
                 updateSelectedCount();
             }
+        }
+
+        function selectAllNotInPhotos() {
+            document.querySelectorAll('.item[data-in-photos="False"]').forEach(el => {
+                const id = el.dataset.id;
+                selectedIds.add(id);
+                el.classList.add('selected');
+            });
+            updateSelectedCount();
         }
 
         function handleItemClick(element, event) {
@@ -672,12 +700,14 @@
             const params = new URLSearchParams(window.location.search);
             const type = params.get('type') || 'all';
             const year = params.get('year') || null;
+            const minSize = parseInt(params.get('min_size') || '0');
+            const photosFilter = params.get('photos') || '';
 
             showToast('Exporting all...');
             fetch('/export-conversation/{{ chat_id }}', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ type: type, year: year })
+                body: JSON.stringify({ type: type, year: year, min_size: minSize, photos: photosFilter })
             })
             .then(r => r.json())
             .then(data => {
